@@ -426,6 +426,35 @@
               collect x))
   nil)
 
+;;; PRINC doubled a backslash in a symbol name when *PRINT-CASE* was not
+;;; the readtable case.
+(deftest ccl.issue#751
+    (flet ((pr (sym case)
+             (let ((*print-escape* nil)
+                   (*print-readably* nil)
+                   (*print-case* case))
+               (princ-to-string sym))))
+      (list (pr '|A\\b| :upcase)
+            (pr '|A\\b| :downcase)
+            (pr '|a\\b| :downcase)
+            (pr '|A\\B| :capitalize)
+            (pr '|a\\b| :capitalize)
+            (let ((*package* (symbol-package '|A\\b|)))
+              (prin1-to-string '|A\\b|))))
+  ("A\\b" "a\\b" "a\\b" "A\\B" "a\\b" "|A\\\\b|"))
+
+;;; The reproducers from Trac ticket:1301.  Before b3bcf8e5f5, the
+;;; unescaped case doubled the backslash and ran off the end of its
+;;; buffer; after it, the unescaped case printed two backslashes.
+(deftest ccl.issue#751.ticket#1301
+    (let ((string (string '|\\; \".1|)))
+      (flet ((pr (escape)
+               (with-output-to-string (s)
+                 (ccl::write-perverted-string string s (length string)
+                                              :downcase escape))))
+        (list (pr #\") (pr nil))))
+  ("\"\\\\; \\\".1\"" "\\; \".1"))
+
 ;;; (MEMBER #c(1 2)) also held other complex numbers.
 (deftest ccl.issue#749
     (list (typep #c(1 1) '(member #c(1 2)))
