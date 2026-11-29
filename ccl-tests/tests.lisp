@@ -701,3 +701,29 @@
                    1)
           (funcall (compile nil '(lambda (x) (issue-750-foo x))) 1))
   ((local . 1) (local local . 1) (global . 1)))
+
+;;; CLASS-PROTOTYPE of a structure class signalled an error.
+(defstruct issue-640-a x y)
+(defstruct (issue-640-b (:include issue-640-a)) (z 3) (w 'a :type symbol))
+
+(deftest ccl.issue#640
+    (loop for name in '(issue-640-a issue-640-b)
+          for class = (find-class name)
+          for proto = (ccl:class-prototype class)
+          collect (list (typep proto name)
+                        (eq (class-of proto) class)
+                        (eq proto (ccl:class-prototype class))))
+  ((t t t) (t t t)))
+
+;;; Redefining a structure discards its old prototype.
+(defstruct issue-640-c a)
+
+(deftest ccl.issue#640.redefine
+    (let ((old (ccl:class-prototype (find-class 'issue-640-c))))
+      (handler-bind ((warning #'muffle-warning))
+        (eval '(defstruct issue-640-c a b c)))
+      (let ((new (ccl:class-prototype (find-class 'issue-640-c))))
+        (list (eq old new)
+              (typep new 'issue-640-c)
+              (slot-value new (quote c)))))
+  (nil t nil))
