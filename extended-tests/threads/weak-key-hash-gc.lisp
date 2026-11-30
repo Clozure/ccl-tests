@@ -14,6 +14,18 @@
 ;;; the GC.
 ;;;
 ;;; Contract:  WEAK-KEY-HASH-GC-RESULT :GCS n :VERDICT v
+;;;
+;;; expected-state: clean
+;;;
+;;; Fixed by ccl 9c461d88 (Clozure/ccl#720, for issue #708).  Before it,
+;;; the test failed or hung on x86-64, x8632 and arm64; on darwinarm64
+;;; at 3972b390, 2 of 3 30-second runs hung.  Measured clean 2026-11-29
+;;; on kernels that carry 9c461d88: darwinarm64 5 of 5 full runs (at
+;;; 9c461d88 and 31f4c827), and in 30-second runs darwinx8664 8 of 8 and
+;;; solarisx8632 2 of 2.  On solarisx8664, 2 of 10 30-second runs failed,
+;;; one by dying on an unhandled alloc trap and one by hanging.  The
+;;; weak-value tests saw the same failures there, so they do not look
+;;; like this defect, but nobody has found their cause.
 
 (in-package :cl-user)
 
