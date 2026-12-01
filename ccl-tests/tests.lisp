@@ -727,3 +727,48 @@
               (typep new 'issue-640-c)
               (slot-value new (quote c)))))
   (nil t nil))
+
+;;; TYPEP of a simple vector does not depend on the data of the vector.
+(deftest ccl.typep.ivector-element-type
+    (let* ((types '(bit (unsigned-byte 8) (signed-byte 8) (unsigned-byte 16)
+                    (signed-byte 16) (unsigned-byte 32) (signed-byte 32) fixnum
+                    single-float double-float (complex single-float)
+                    (complex double-float) character))
+           (word (if (> (integer-length most-positive-fixnum) 32) 8 4))
+           (shift (- (* 8 word) (integer-length most-positive-fixnum) -7))
+           (bytes (make-array 64 :element-type '(unsigned-byte 8)))
+           (wrong '()))
+      (dolist (e types (nreverse wrong))
+        (dolist (f (cons t types))
+          (unless (equal (upgraded-array-element-type e) (upgraded-array-element-type f))
+            ;; Put the typecode of F where an array header holds its flags.
+            (let* ((v (make-array 512 :element-type e))
+                   (flags (ash (ccl::typecode (make-array 0 :element-type f)) shift)))
+              (dotimes (i 64)
+                (setf (aref bytes i) (ldb (byte 8 (* 8 (mod i word))) flags)))
+              (ccl::%copy-ivector-to-ivector bytes 0 v 0 64)
+              (when (typep v `(simple-array ,f (*)))
+                (push (list e f) wrong)))))))
+  nil)
+
+;;; ADJUST-ARRAY displaces a vector to an adjustable or a simple vector.
+(deftest ccl.adjust-array.displaced-to-vector
+    (loop for (element-type . contents) in '(((unsigned-byte 32) 10 11 12 13 14 15 16 17)
+                                             ((signed-byte 16) 10 11 12 13 14 15 16 17)
+                                             ((complex double-float) #c(10d0 0d0) #c(11d0 0d0)
+                                              #c(12d0 0d0) #c(13d0 0d0) #c(14d0 0d0) #c(15d0 0d0)
+                                              #c(16d0 0d0) #c(17d0 0d0)))
+          for reader = (compile nil `(lambda (v)
+                                       (declare (type (vector ,element-type) v))
+                                       (aref v 1)))
+          nconc (loop for adjustable in '(t nil)
+                      for target = (make-array 8 :element-type element-type
+                                                 :adjustable adjustable
+                                                 :initial-contents contents)
+                      for vector = (make-array 4 :element-type element-type :adjustable t
+                                                 :initial-element (first contents))
+                      do (adjust-array vector 4 :displaced-to target :displaced-index-offset 2)
+                      collect (and (eql (aref vector 0) (third contents))
+                                   (eql (funcall reader vector) (fourth contents))
+                                   (eq (array-displacement vector) target))))
+  (t t t t t t))
