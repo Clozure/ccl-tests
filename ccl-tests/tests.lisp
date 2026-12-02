@@ -727,3 +727,58 @@
               (typep new 'issue-640-c)
               (slot-value new (quote c)))))
   (nil t nil))
+
+;;; A simple ivector is never an array header, but on every port except
+;;; PPC64 some simple ivector typecodes are less than subtag-vectorH.
+;;; TYPEP used to take such a vector for a header and read its element
+;;; type from the header's flags cell, which is really the vector's data.
+;;; Store the SIMPLE-VECTOR typecode where the flags would be and see if
+;;; TYPEP is fooled.  The vectors are long enough that the flags cell is
+;;; inside their data.  (A constant type in a TYPEP call is compiled
+;;; inline, so call %TYPEP to use the type system.)
+(deftest ccl.typep.simple-ivector-is-not-header
+    (let ((fake-flags (dpb (ccl::typecode #())
+                           target::arrayH.flags-cell-subtag-byte 0)))
+      (loop for type in '(bit (unsigned-byte 8) (signed-byte 8)
+                          (unsigned-byte 16) (signed-byte 16)
+                          (unsigned-byte 32) (signed-byte 32) fixnum
+                          single-float double-float (complex single-float)
+                          (complex double-float) character)
+            for v = (make-array 512 :element-type type)
+            do (setf (ccl::%svref v target::arrayH.flags-cell) fake-flags)
+            when (ccl::%typep v 'simple-vector)
+              collect type))
+  nil)
+
+;;; Compiled AREF of a non-simple vector follows the displaced-to array
+;;; when the vector's "displaced to an array header" flag is set.
+;;; ADJUST-ARRAY must set that flag when it displaces the vector to an
+;;; adjustable array, and clear it when it displaces it to a simple one.
+;;; It used to leave the flag alone, and took a simple vector whose
+;;; typecode is less than subtag-vectorH for a header.  Which typecodes
+;;; those are depends on the port: (complex double-float) is one on the
+;;; 64-bit ports and (unsigned-byte 8) on the 32-bit ones.
+(deftest ccl.adjust-array.displaced-to-header-flag
+    (loop for type in '((complex double-float) (unsigned-byte 8))
+          for first-element = (compile nil `(lambda (v)
+                                              (declare (type (vector ,type) v))
+                                              (aref v 0)))
+          for adjustable = (make-array 4 :element-type type :adjustable t
+                                         :initial-contents
+                                         (mapcar (lambda (x) (coerce x type))
+                                                 '(0 1 2 3)))
+          for simple = (make-array 4 :element-type type
+                                     :initial-contents
+                                     (mapcar (lambda (x) (coerce x type))
+                                             '(10 11 12 13)))
+          for v = (make-array 2 :element-type type :adjustable t
+                                :displaced-to simple)
+          collect (progn
+                    (adjust-array v 2 :displaced-to adjustable
+                                      :displaced-index-offset 1)
+                    (= (funcall first-element v) 1))
+          collect (progn
+                    (adjust-array v 2 :displaced-to simple
+                                      :displaced-index-offset 2)
+                    (= (funcall first-element v) 12)))
+  (t t t t))
