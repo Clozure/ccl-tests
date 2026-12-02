@@ -728,47 +728,57 @@
               (slot-value new (quote c)))))
   (nil t nil))
 
-;;; TYPEP of a simple vector does not depend on the data of the vector.
-(deftest ccl.typep.ivector-element-type
-    (let* ((types '(bit (unsigned-byte 8) (signed-byte 8) (unsigned-byte 16)
-                    (signed-byte 16) (unsigned-byte 32) (signed-byte 32) fixnum
-                    single-float double-float (complex single-float)
-                    (complex double-float) character))
-           (word (if (> (integer-length most-positive-fixnum) 32) 8 4))
-           (shift (- (* 8 word) (integer-length most-positive-fixnum) -7))
-           (bytes (make-array 64 :element-type '(unsigned-byte 8)))
-           (wrong '()))
-      (dolist (e types (nreverse wrong))
-        (dolist (f (cons t types))
-          (unless (equal (upgraded-array-element-type e) (upgraded-array-element-type f))
-            ;; Put the typecode of F where an array header holds its flags.
-            (let* ((v (make-array 512 :element-type e))
-                   (flags (ash (ccl::typecode (make-array 0 :element-type f)) shift)))
-              (dotimes (i 64)
-                (setf (aref bytes i) (ldb (byte 8 (* 8 (mod i word))) flags)))
-              (ccl::%copy-ivector-to-ivector bytes 0 v 0 64)
-              (when (typep v `(simple-array ,f (*)))
-                (push (list e f) wrong)))))))
+;;; A simple ivector is never an array header, but on every port except
+;;; PPC64 some simple ivector typecodes are less than subtag-vectorH.
+;;; TYPEP used to take such a vector for a header and read its element
+;;; type from the header's flags cell, which is really the vector's data.
+;;; Store the SIMPLE-VECTOR typecode where the flags would be and see if
+;;; TYPEP is fooled.  The vectors are long enough that the flags cell is
+;;; inside their data.  (A constant type in a TYPEP call is compiled
+;;; inline, so call %TYPEP to use the type system.)
+(deftest ccl.typep.simple-ivector-is-not-header
+    (let ((fake-flags (dpb (ccl::typecode #())
+                           target::arrayH.flags-cell-subtag-byte 0)))
+      (loop for type in '(bit (unsigned-byte 8) (signed-byte 8)
+                          (unsigned-byte 16) (signed-byte 16)
+                          (unsigned-byte 32) (signed-byte 32) fixnum
+                          single-float double-float (complex single-float)
+                          (complex double-float) character)
+            for v = (make-array 512 :element-type type)
+            do (setf (ccl::%svref v target::arrayH.flags-cell) fake-flags)
+            when (ccl::%typep v 'simple-vector)
+              collect type))
   nil)
 
-;;; ADJUST-ARRAY displaces a vector to an adjustable or a simple vector.
-(deftest ccl.adjust-array.displaced-to-vector
-    (loop for (element-type . contents) in '(((unsigned-byte 32) 10 11 12 13 14 15 16 17)
-                                             ((signed-byte 16) 10 11 12 13 14 15 16 17)
-                                             ((complex double-float) #c(10d0 0d0) #c(11d0 0d0)
-                                              #c(12d0 0d0) #c(13d0 0d0) #c(14d0 0d0) #c(15d0 0d0)
-                                              #c(16d0 0d0) #c(17d0 0d0)))
-          for reader = (compile nil `(lambda (v)
-                                       (declare (type (vector ,element-type) v))
-                                       (aref v 1)))
-          nconc (loop for adjustable in '(t nil)
-                      for target = (make-array 8 :element-type element-type
-                                                 :adjustable adjustable
-                                                 :initial-contents contents)
-                      for vector = (make-array 4 :element-type element-type :adjustable t
-                                                 :initial-element (first contents))
-                      do (adjust-array vector 4 :displaced-to target :displaced-index-offset 2)
-                      collect (and (eql (aref vector 0) (third contents))
-                                   (eql (funcall reader vector) (fourth contents))
-                                   (eq (array-displacement vector) target))))
-  (t t t t t t))
+;;; Compiled AREF of a non-simple vector follows the displaced-to array
+;;; when the vector's "displaced to an array header" flag is set.
+;;; ADJUST-ARRAY must set that flag when it displaces the vector to an
+;;; adjustable array, and clear it when it displaces it to a simple one.
+;;; It used to leave the flag alone, and took a simple vector whose
+;;; typecode is less than subtag-vectorH for a header.  Which typecodes
+;;; those are depends on the port: (complex double-float) is one on the
+;;; 64-bit ports and (unsigned-byte 8) on the 32-bit ones.
+(deftest ccl.adjust-array.displaced-to-header-flag
+    (loop for type in '((complex double-float) (unsigned-byte 8))
+          for first-element = (compile nil `(lambda (v)
+                                              (declare (type (vector ,type) v))
+                                              (aref v 0)))
+          for adjustable = (make-array 4 :element-type type :adjustable t
+                                         :initial-contents
+                                         (mapcar (lambda (x) (coerce x type))
+                                                 '(0 1 2 3)))
+          for simple = (make-array 4 :element-type type
+                                     :initial-contents
+                                     (mapcar (lambda (x) (coerce x type))
+                                             '(10 11 12 13)))
+          for v = (make-array 2 :element-type type :adjustable t
+                                :displaced-to simple)
+          collect (progn
+                    (adjust-array v 2 :displaced-to adjustable
+                                      :displaced-index-offset 1)
+                    (= (funcall first-element v) 1))
+          collect (progn
+                    (adjust-array v 2 :displaced-to simple
+                                      :displaced-index-offset 2)
+                    (= (funcall first-element v) 12)))
+  (t t t t))
