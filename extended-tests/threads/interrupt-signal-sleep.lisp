@@ -1,19 +1,23 @@
 ;;; interrupt-signal-sleep.lisp -- the process-interrupt signal sent to the
 ;;; whole process while the main thread sleeps.
 ;;;
-;;; MECHANISM.  When a thread takes an interrupt in lisp code, the kernel
-;;; runs the lisp handler through callback_to_lisp.  That function sets
-;;; tcr->save_vsp and tcr->save_fp to the interrupted stack and does not put
-;;; back the old values.  On x86-64, _SPffcall and _SPcallback load %rsp
-;;; and %rbp from these fields.  An interrupt at the pending-interrupt check
-;;; at the end of _SPffcall leaves them wrong.  The thread then returns to
-;;; NIL.
+;;; MECHANISM.  The ff-call, syscall and callback subprims store
+;;; tcr->save_vsp and tcr->save_fp a few instructions before switching
+;;; to foreign valence, and reload the lisp stack and frame pointers
+;;; from them when the foreign call returns.  A process-interrupt
+;;; signal taken between the store and the valence switch runs lisp
+;;; through callback_to_lisp, which pointed those fields below its
+;;; exception callback frame and left them there.  The reload then
+;;; lands in the dead frame and the thread returns to garbage.  Fixed
+;;; by Clozure/ccl#671: callback_to_lisp now puts the fields back.
 ;;;
-;;; A sender thread calls kill(getpid(), SIGPWR) in a loop for *RUN-SECONDS*.
-;;; No lisp code sends PROCESS-INTERRUPT, so each signal finds an empty
-;;; interrupt queue.  The main thread sleeps in short steps, so it is often
-;;; in an ff-call when a signal comes.  A crash kills the process before it
-;;; can print a result; run-all.sh reads the exit status and its external
+;;; A sender thread calls kill(getpid(), SIGPWR) in a loop for *RUN-SECONDS*,
+;;; so a signal can land on either thread.  No lisp code sends
+;;; PROCESS-INTERRUPT, so each signal finds an empty interrupt queue.  Both
+;;; threads start ff-calls all the time, the sender for kill and the main
+;;; thread for its short sleeps, so now and then a signal lands in the
+;;; window at the start of one.  A crash kills the process before it can
+;;; print a result; run-all.sh reads the exit status and its external
 ;;; timeout is the last guard.
 ;;;
 ;;; Linux only.  On other platforms it prints PASS at once and exits 0.
@@ -22,7 +26,7 @@
 ;;;   INTERRUPT-SIGNAL-SLEEP-RESULT: PASS ...   exit 0
 ;;;   INTERRUPT-SIGNAL-SLEEP-RESULT: FAIL ...   exit 42
 ;;;
-;;; expected-state linuxx8664: repro
+;;; expected-state linuxx8664: clean (fixed by 68014291, Clozure/ccl#671)
 ;;; expected-state linuxarm64: clean
 
 (in-package :cl-user)
