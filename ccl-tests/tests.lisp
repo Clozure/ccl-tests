@@ -821,3 +821,25 @@
                                   (and p :no-error))
                     (type-error () :type-error)))
   (:type-error :type-error :type-error))
+
+;;; On x8632, compiled AREF of a (complex single-float) vector with a
+;;; constant index scaled the index by the word size (4) instead of the
+;;; element size (8), and so read the wrong element.
+(deftest ccl.aref.complex-single-float-constant-index
+    (let ((v (make-array 3 :element-type '(complex single-float)
+                           :initial-contents
+                           '(#c(1f0 2f0) #c(3f0 4f0) #c(5f0 6f0)))))
+      (funcall (compile nil '(lambda (v)
+                               (declare (type (simple-array
+                                               (complex single-float) (3))
+                                              v))
+                               (list (aref v 0) (aref v 1) (aref v 2))))
+               v))
+  (#c(1f0 2f0) #c(3f0 4f0) #c(5f0 6f0)))
+
+;;; On x86-64, the typecode of a function is its lisptag, which is the
+;;; same as one of the ivector header tags, so IVECTORP took functions
+;;; for ivectors.  The string checks that IVECTORP still says yes.
+(deftest ccl.ivectorp.function
+    (list (ccl::ivectorp #'car) (ccl::ivectorp "ab"))
+  (nil t))
