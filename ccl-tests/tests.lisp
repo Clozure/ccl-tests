@@ -782,3 +782,42 @@
                                       :displaced-index-offset 2)
                     (= (funcall first-element v) 12)))
   (t t t t))
+
+;;; WITH-POINTER-TO-IVECTOR and MAKE-HEAP-IVECTOR give a pointer to the
+;;; first element.  Some vectors have a pad word before their first
+;;; element so that the elements are 8- or 16-byte aligned, and
+;;; %VECT-DATA-TO-MACPTR used to return the address of the pad.
+;;; (complex double-float) is padded on every port, (complex
+;;; single-float) on the 32-bit ones.  (Reported in PR #737.)
+(deftest ccl.with-pointer-to-ivector.padded-vectors
+    (list (let ((v (make-array 2 :element-type '(complex double-float)
+                                 :initial-contents '(#c(1d0 2d0) #c(3d0 4d0)))))
+            (ccl:with-pointer-to-ivector (p v)
+              (loop for offset from 0 below 32 by 8
+                    collect (ccl:%get-double-float p offset))))
+          (let ((v (make-array 2 :element-type '(complex single-float)
+                                 :initial-contents '(#c(1f0 2f0) #c(3f0 4f0)))))
+            (ccl:with-pointer-to-ivector (p v)
+              (loop for offset from 0 below 16 by 4
+                    collect (ccl:%get-single-float p offset)))))
+  ((1d0 2d0 3d0 4d0) (1f0 2f0 3f0 4f0)))
+
+(deftest ccl.make-heap-ivector.complex-double-float
+    (multiple-value-bind (v p)
+        (ccl:make-heap-ivector 1 '(complex double-float))
+      (unwind-protect
+           (progn
+             (setf (aref v 0) #c(1d0 2d0))
+             (list (ccl:%get-double-float p 0) (ccl:%get-double-float p 8)))
+        (ccl:dispose-heap-ivector v)))
+  (1d0 2d0))
+
+;;; WITH-POINTER-TO-IVECTOR wants a simple vector.  A boxed DOUBLE-FLOAT
+;;; or COMPLEX is an ivector too, but it should be treated as immutable,
+;;; so don't hand out a pointer to its data.
+(deftest ccl.with-pointer-to-ivector.rejects-scalars
+    (loop for x in (list 1d0 #c(1d0 2d0) #c(1f0 2f0))
+          collect (handler-case (ccl:with-pointer-to-ivector (p x)
+                                  (and p :no-error))
+                    (type-error () :type-error)))
+  (:type-error :type-error :type-error))
