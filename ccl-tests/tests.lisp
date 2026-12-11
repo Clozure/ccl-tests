@@ -843,3 +843,34 @@
 (deftest ccl.ivectorp.function
     (list (ccl::ivectorp #'car) (ccl::ivectorp "ab"))
   (nil t))
+
+;;; The GC marks the header words of a weak hash vector strongly.  The
+;;; loop that did that ran one word too far and also marked the first
+;;; key, so that entry of a weak-on-key table never went away.  Add keys
+;;; until one of them is in the first slot, in a thread that then exits so
+;;; that no stack refers to it, and check that a full GC removes it.  Each
+;;; weak GC method has its own copy of that loop.  The table is lock-free
+;;; because a locked table caches the last key strongly.  (Issue #768.)
+(deftest ccl.weak-key-hash-table.first-key-collected
+    (flet ((first-key-p (h)
+             ;; 14 is $nhash.vector_overhead, the index of the first key.
+             (consp (ccl::uvref (ccl::nhash.vector h) 14))))
+      (let ((old-method (ccl:weak-gc-method)))
+        (unwind-protect
+             (loop for method in '(:traditional :non-circular)
+                   collect
+                   (let ((h (make-hash-table :test 'eq :weak :key
+                                             :lock-free t)))
+                     (setf (ccl:weak-gc-method) method)
+                     (list (ccl:join-process
+                            (ccl:process-run-function
+                             "fill weak-key table"
+                             (lambda ()
+                               (loop repeat 10000
+                                     do (setf (gethash (list nil) h) t)
+                                     thereis (first-key-p h)))))
+                           (progn
+                             (ccl:gc)
+                             (first-key-p h)))))
+          (setf (ccl:weak-gc-method) old-method))))
+  ((t nil) (t nil)))
