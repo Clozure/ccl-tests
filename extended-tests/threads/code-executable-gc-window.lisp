@@ -79,9 +79,17 @@
                          status code)
                  (finish-output) (quit 1)))))))
 
-;;; Linux arm64 ucontext_t: uc_mcontext starts at byte 176, and in it
-;;; fault_address and regs[0..30] come before sp and pc.
+;;; Where the PC is in the ucontext_t that the suspend signal handler
+;;; saves.  Linux: uc_mcontext starts at byte 176, and in it
+;;; fault_address and regs[0..30] come before sp and pc.  Darwin:
+;;; uc_mcontext at byte 48 is a pointer to an mcontext whose __ss.__pc
+;;; is at byte 272.
+#-darwin-target
 (defconstant +uc-pc+ (+ 176 8 (* 31 8) 8))
+#+darwin-target
+(progn
+  (defconstant +uc-mcontext+ 48)
+  (defconstant +mc-pc+ 272))
 
 (defun frame-build-region ()
   "The code-vector byte range from `mov x1, sp' up to the first blr,
@@ -151,7 +159,11 @@ as absolute addresses."
 (defun suspended-pc (tcr)
   (let ((xp (ccl::%fixnum-ref-natural tcr arm64::tcr.suspend-context)))
     (and (/= xp 0)
-         (ccl::%fixnum-ref-natural (ash xp -3) +uc-pc+))))
+         #-darwin-target
+         (ccl::%fixnum-ref-natural (ash xp -3) +uc-pc+)
+         #+darwin-target
+         (let ((mc (ccl::%fixnum-ref-natural (ash xp -3) +uc-mcontext+)))
+           (ccl::%fixnum-ref-natural (ash mc -3) +mc-pc+)))))
 
 (multiple-value-bind (lo hi) (frame-build-region)
   (let* ((p (process-run-function "caller" #'caller))
