@@ -933,3 +933,39 @@
 (deftest ccl.nan-compare.rational.invalid
     (nan-rational-compare-signals)
   (:invalid :invalid nil t))
+
+;;; Compiled = and /= on two floats must be quiet and must find a NaN
+;;; unequal to everything, itself included.  On x86 the inline compare
+;;; used comisd/comiss, whose unordered result sets ZF just as equal
+;;; does, so (= nan nan) was true, /= was false, and both signaled
+;;; invalid.  Each function returns the result as a value and also
+;;; branches on it, since those take different paths in the compiler.
+;;; The 1d0/1f0 cases check that equal floats are still equal.  The
+;;; invalid trap is on, so a signal shows up as :invalid.
+(defun nan-float-equal-results ()
+  (let ((mode (ccl:get-fpu-mode))
+        (dnan (ccl::double-float-from-bits #x7ff80000 0))
+        (snan (ccl::host-single-float-from-unsigned-byte-32 #x7fc00000))
+        (d (compile nil '(lambda (x y)
+                          (declare (double-float x y))
+                          (list (= x y) (/= x y)
+                                (if (= x y) 1 0) (if (/= x y) 1 0)))))
+        (s (compile nil '(lambda (x y)
+                          (declare (single-float x y))
+                          (list (= x y) (/= x y)
+                                (if (= x y) 1 0) (if (/= x y) 1 0))))))
+    (unwind-protect
+         (progn
+           (ccl:set-fpu-mode :invalid t)
+           (handler-case
+               (list (funcall d dnan dnan) (funcall d dnan 1d0)
+                     (funcall d 1d0 1d0)
+                     (funcall s snan snan) (funcall s snan 1f0)
+                     (funcall s 1f0 1f0))
+             (floating-point-invalid-operation () :invalid)))
+      (apply #'ccl:set-fpu-mode mode))))
+
+(deftest ccl.nan-compare.float-equal
+    (nan-float-equal-results)
+  ((nil t 0 1) (nil t 0 1) (t nil 1 0)
+   (nil t 0 1) (nil t 0 1) (t nil 1 0)))
