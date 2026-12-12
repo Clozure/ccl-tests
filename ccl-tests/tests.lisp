@@ -382,6 +382,73 @@
             collect type)
   nil)
 
+;;; An infinity is greater (or less) than every integer and ratio, however
+;;; large.  BIGNUM-DFLOAT-COMPARE took an infinity for 2^1024, so a bignum
+;;; above that compared greater than it, and the compares of a single-float
+;;; infinity with a ratio, or with a fixnum that a single-float can't hold,
+;;; signaled an error.
+(defvar *infinity-compare-one* 1)
+
+(defun infinity-compare-failures ()
+  (let* ((mode (ccl:get-fpu-mode)))
+    (unwind-protect
+         (let* ((failures nil)
+                (big (expt 10 400)))
+           (ccl:set-fpu-mode :overflow nil)
+           (dolist (type '(double-float single-float) failures)
+             (let* ((huge (if (eq type 'double-float)
+                              most-positive-double-float
+                              most-positive-single-float))
+                    (inf (* huge (+ 1 *infinity-compare-one*))))
+               (dolist (sign '(1 -1))
+                 (let ((x (* sign inf)))
+                   (dolist (yname '(0 1 -1 most-positive-fixnum most-negative-fixnum
+                                    2^64 -2^64 10^400 -10^400 1/3 -1/3
+                                    10^400/3 -10^400/3 1/10^400 -1/10^400))
+                     ;; The infinity is greater than Y if its sign is +.
+                     (let* ((y (ecase yname
+                                 ((0 1 -1 1/3 -1/3) yname)
+                                 (most-positive-fixnum most-positive-fixnum)
+                                 (most-negative-fixnum most-negative-fixnum)
+                                 (2^64 (expt 2 64)) (-2^64 (- (expt 2 64)))
+                                 (10^400 big) (-10^400 (- big))
+                                 (10^400/3 (/ big 3)) (-10^400/3 (- (/ big 3)))
+                                 (1/10^400 (/ 1 big)) (-1/10^400 (- (/ 1 big)))))
+                            (got (ignore-errors
+                                 (list (< x y) (> x y) (<= x y) (>= x y)
+                                       (= x y) (/= x y)
+                                       (< y x) (> y x) (<= y x) (>= y x)
+                                       (= y x) (/= y x)
+                                       (eql x (max x y)) (eql x (min x y)))))
+                           (want (if (eql sign 1)
+                                     '(nil t nil t nil t t nil t nil nil t t nil)
+                                     '(t nil t nil nil t nil t nil t nil t nil t))))
+                       (unless (equal (mapcar (lambda (v) (and v t)) got) want)
+                         (push (list type sign yname) failures)))))))))
+      (apply #'ccl:set-fpu-mode mode))))
+
+(deftest ccl.infinity-rational-compare
+    (infinity-compare-failures)
+  nil)
+
+;;; Float and rational compares that don't involve an infinity or a NaN
+;;; are the same as before.
+(deftest ccl.float-rational-compare
+    (loop for (x y order)
+            in `((1d0 ,(expt 10 400) <) (1d300 ,(expt 10 400) <)
+                 (-1d300 ,(- (expt 10 400)) >) (1d300 ,(expt 10 300) >)
+                 (1d0 1/3 >) (-1d0 -1/3 <) (0.5d0 1/2 =) (0.25f0 1/4 =)
+                 (1f0 1/3 >) (1f30 ,(expt 10 31) <)
+                 (1d0 ,most-positive-fixnum <) (1f0 ,most-positive-fixnum <)
+                 (1f10 ,(1- (expt 10 10)) >) (1d20 ,(expt 10 20) =)
+                 (0d0 0 =) (-0d0 0 =) (0f0 1/3 <))
+          unless (let ((fn (ecase order (< #'<) (> #'>) (= #'=))))
+                   (and (funcall fn x y)
+                        (funcall (ecase order (< #'>) (> #'<) (= #'=)) y x)
+                        (not (funcall (ecase order (< #'>=) (> #'<=) (= #'/=)) x y))))
+            collect (list x y order))
+  nil)
+
 ;;; TRUNCATE by a ratio whose numerator is 1 returned a temporary bignum
 ;;; from the stack, so FLOOR, CEILING, ROUND, MOD and REM gave a bogus
 ;;; object or a wrong value.
@@ -820,3 +887,190 @@
 (deftest ccl.nan-compare
     (nan-compare-failures)
   nil)
+
+;;; WITH-POINTER-TO-IVECTOR and MAKE-HEAP-IVECTOR give a pointer to the
+;;; first element.  Some vectors have a pad word before their first
+;;; element so that the elements are 8- or 16-byte aligned, and
+;;; %VECT-DATA-TO-MACPTR used to return the address of the pad.
+;;; (complex double-float) is padded on every port, (complex
+;;; single-float) on the 32-bit ones.  (Reported in PR #737.)
+(deftest ccl.with-pointer-to-ivector.padded-vectors
+    (list (let ((v (make-array 2 :element-type '(complex double-float)
+                                 :initial-contents '(#c(1d0 2d0) #c(3d0 4d0)))))
+            (ccl:with-pointer-to-ivector (p v)
+              (loop for offset from 0 below 32 by 8
+                    collect (ccl:%get-double-float p offset))))
+          (let ((v (make-array 2 :element-type '(complex single-float)
+                                 :initial-contents '(#c(1f0 2f0) #c(3f0 4f0)))))
+            (ccl:with-pointer-to-ivector (p v)
+              (loop for offset from 0 below 16 by 4
+                    collect (ccl:%get-single-float p offset)))))
+  ((1d0 2d0 3d0 4d0) (1f0 2f0 3f0 4f0)))
+
+(deftest ccl.make-heap-ivector.complex-double-float
+    (multiple-value-bind (v p)
+        (ccl:make-heap-ivector 1 '(complex double-float))
+      (unwind-protect
+           (progn
+             (setf (aref v 0) #c(1d0 2d0))
+             (list (ccl:%get-double-float p 0) (ccl:%get-double-float p 8)))
+        (ccl:dispose-heap-ivector v)))
+  (1d0 2d0))
+
+;;; WITH-POINTER-TO-IVECTOR wants a simple vector.  A boxed DOUBLE-FLOAT
+;;; or COMPLEX is an ivector too, but it should be treated as immutable,
+;;; so don't hand out a pointer to its data.
+(deftest ccl.with-pointer-to-ivector.rejects-scalars
+    (loop for x in (list 1d0 #c(1d0 2d0) #c(1f0 2f0))
+          collect (handler-case (ccl:with-pointer-to-ivector (p x)
+                                  (and p :no-error))
+                    (type-error () :type-error)))
+  (:type-error :type-error :type-error))
+
+;;; On x8632, compiled AREF of a (complex single-float) vector with a
+;;; constant index scaled the index by the word size (4) instead of the
+;;; element size (8), and so read the wrong element.
+(deftest ccl.aref.complex-single-float-constant-index
+    (let ((v (make-array 3 :element-type '(complex single-float)
+                           :initial-contents
+                           '(#c(1f0 2f0) #c(3f0 4f0) #c(5f0 6f0)))))
+      (funcall (compile nil '(lambda (v)
+                               (declare (type (simple-array
+                                               (complex single-float) (3))
+                                              v))
+                               (list (aref v 0) (aref v 1) (aref v 2))))
+               v))
+  (#c(1f0 2f0) #c(3f0 4f0) #c(5f0 6f0)))
+
+;;; On x86-64, the typecode of a function is its lisptag, which is the
+;;; same as one of the ivector header tags, so IVECTORP took functions
+;;; for ivectors.  The string checks that IVECTORP still says yes.
+(deftest ccl.ivectorp.function
+    (list (ccl::ivectorp #'car) (ccl::ivectorp "ab"))
+  (nil t))
+
+;;; The GC marks the header words of a weak hash vector strongly.  The
+;;; loop that did that ran one word too far and also marked the first
+;;; key, so that entry of a weak-on-key table never went away.  Add keys
+;;; until one of them is in the first slot, in a thread that then exits so
+;;; that no stack refers to it, and check that a full GC removes it.  Each
+;;; weak GC method has its own copy of that loop.  The table is lock-free
+;;; because a locked table caches the last key strongly.  (Issue #768.)
+(deftest ccl.weak-key-hash-table.first-key-collected
+    (flet ((first-key-p (h)
+             ;; 14 is $nhash.vector_overhead, the index of the first key.
+             (consp (ccl::uvref (ccl::nhash.vector h) 14))))
+      (let ((old-method (ccl:weak-gc-method)))
+        (unwind-protect
+             (loop for method in '(:traditional :non-circular)
+                   collect
+                   (let ((h (make-hash-table :test 'eq :weak :key
+                                             :lock-free t)))
+                     (setf (ccl:weak-gc-method) method)
+                     (list (ccl:join-process
+                            (ccl:process-run-function
+                             "fill weak-key table"
+                             (lambda ()
+                               (loop repeat 10000
+                                     do (setf (gethash (list nil) h) t)
+                                     thereis (first-key-p h)))))
+                           (progn
+                             (ccl:gc)
+                             (first-key-p h)))))
+          (setf (ccl:weak-gc-method) old-method))))
+  ((t nil) (t nil)))
+
+;;; A NaN is unordered with every number, so <, <=, >, >= and = must
+;;; answer false when one argument is a NaN.  Against a rational, the
+;;; generic functions got this wrong: the helpers that compare an
+;;; integer with a float took a NaN for a number on one side, a ratio
+;;; was compared with (RATIONAL nan), and RATIONAL signaled an error
+;;; for a single-float NaN.  1, 2^70 and 1/2 take the fixnum, bignum
+;;; and ratio paths, and each order of the arguments has its own code.
+;;; The single-float NaN covers the single-float helpers and RATIONAL.
+;;; The invalid trap is off so that the test does not depend on whether
+;;; a compare with a NaN traps.
+(defun nan-rational-compare-failures ()
+  (let ((mode (ccl:get-fpu-mode))
+        (failures nil))
+    (unwind-protect
+         (progn
+           (ccl:set-fpu-mode :invalid nil)
+           (dolist (nan (list (ccl::double-float-from-bits #x7ff80000 0)
+                              (ccl::host-single-float-from-unsigned-byte-32
+                               #x7fc00000))
+                        (nreverse failures))
+             (dolist (r (list 1 (expt 2 70) 1/2))
+               (dolist (op '(< <= > >= =))
+                 (dolist (args (list (list nan r) (list r nan)))
+                   (when (handler-case (apply op args)
+                           (error () :error))
+                     (push (cons op args) failures)))))))
+      (apply #'ccl:set-fpu-mode mode))))
+
+(deftest ccl.nan-compare.rational
+    (nan-rational-compare-failures)
+  nil)
+
+;;; IEEE 754 makes <, <=, > and >= with a NaN operand an invalid
+;;; operation, which signals when the invalid trap is enabled (the
+;;; default); = and /= are quiet.  When the other argument is
+;;; rational, the generic functions detect the NaN in software, so
+;;; they have to signal for themselves.  The fixnum case goes through
+;;; the helpers that compare an integer with a float, and the ratio
+;;; case through the ratio clauses.  The = and /= cases check that
+;;; equality stays quiet.
+(defun nan-rational-compare-signals ()
+  (let ((mode (ccl:get-fpu-mode))
+        (nan (ccl::double-float-from-bits #x7ff80000 0)))
+    (unwind-protect
+         (progn
+           (ccl:set-fpu-mode :invalid t)
+           (loop for (op x y) in (list (list '< nan 1)
+                                       (list '>= 1/2 nan)
+                                       (list '= nan 1)
+                                       (list '/= nan 1/2))
+                 collect (handler-case (funcall op x y)
+                           (floating-point-invalid-operation ()
+                             :invalid))))
+      (apply #'ccl:set-fpu-mode mode))))
+
+(deftest ccl.nan-compare.rational.invalid
+    (nan-rational-compare-signals)
+  (:invalid :invalid nil t))
+
+;;; Compiled = and /= on two floats must be quiet and must find a NaN
+;;; unequal to everything, itself included.  On x86 the inline compare
+;;; used comisd/comiss, whose unordered result sets ZF just as equal
+;;; does, so (= nan nan) was true, /= was false, and both signaled
+;;; invalid.  Each function returns the result as a value and also
+;;; branches on it, since those take different paths in the compiler.
+;;; The 1d0/1f0 cases check that equal floats are still equal.  The
+;;; invalid trap is on, so a signal shows up as :invalid.
+(defun nan-float-equal-results ()
+  (let ((mode (ccl:get-fpu-mode))
+        (dnan (ccl::double-float-from-bits #x7ff80000 0))
+        (snan (ccl::host-single-float-from-unsigned-byte-32 #x7fc00000))
+        (d (compile nil '(lambda (x y)
+                          (declare (double-float x y))
+                          (list (= x y) (/= x y)
+                                (if (= x y) 1 0) (if (/= x y) 1 0)))))
+        (s (compile nil '(lambda (x y)
+                          (declare (single-float x y))
+                          (list (= x y) (/= x y)
+                                (if (= x y) 1 0) (if (/= x y) 1 0))))))
+    (unwind-protect
+         (progn
+           (ccl:set-fpu-mode :invalid t)
+           (handler-case
+               (list (funcall d dnan dnan) (funcall d dnan 1d0)
+                     (funcall d 1d0 1d0)
+                     (funcall s snan snan) (funcall s snan 1f0)
+                     (funcall s 1f0 1f0))
+             (floating-point-invalid-operation () :invalid)))
+      (apply #'ccl:set-fpu-mode mode))))
+
+(deftest ccl.nan-compare.float-equal
+    (nan-float-equal-results)
+  ((nil t 0 1) (nil t 0 1) (t nil 1 0)
+   (nil t 0 1) (nil t 0 1) (t nil 1 0)))
