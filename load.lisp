@@ -16,6 +16,7 @@
     (when ccl
       (load "ccl.lsp")
       (load "tests:ccl-tests;tests.lisp")
+      (load "tests:ccl-tests;float.lisp")
       (load "tests:ccl-tests;compiler.lisp"))
     (when stress
       (load "tests:ccl-tests;stress.lisp"))))
