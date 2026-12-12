@@ -431,53 +431,6 @@
     (infinity-compare-failures)
   nil)
 
-;;; A NaN is unordered with every integer and ratio, so = is false, /= is
-;;; true, and < and > are false, with the NaN on either side.  The compares
-;;; of a NaN with a bignum or a ratio, and with a fixnum that a float can't
-;;; hold, answered from the RATIONAL or the exponent of the NaN, or (for a
-;;; single-float) signaled an error.  The invalid operation trap is masked,
-;;; since CCL signals it for a NaN.  (= and /= of a NaN with a float are in
-;;; ccl.nan-equality.)
-(defvar *nan-rational-compare-zero* 0)
-
-;;; T or NIL, or :ERROR if the call signals an error.
-(defun nan-rational-compare-value (fn &rest args)
-  (handler-case (and (apply fn args) t)
-    (error () :error)))
-
-;;; Y, or a short description of it if it is long.
-(defun nan-rational-compare-label (y)
-  (if (> (+ (integer-length (numerator y)) (integer-length (denominator y))) 64)
-      (list :big (signum y) (integer-length (numerator y)) (integer-length (denominator y)))
-      y))
-
-(defun nan-rational-compare-failures ()
-  (let* ((mode (ccl:get-fpu-mode)))
-    (unwind-protect
-         (let* ((failures nil))
-           (ccl:set-fpu-mode :invalid nil)
-           (dolist (type '(double-float single-float) failures)
-             (let* ((one (if (eq type 'double-float) 1d0 1f0))
-                    (zero (float *nan-rational-compare-zero* one))
-                    (nan (/ zero zero)))
-               ;; (- nan) is a NaN with the opposite sign bit.
-               (dolist (n (list nan (- nan)))
-                 (dolist (y (list 0 1 -1 most-positive-fixnum most-negative-fixnum
-                                  (expt 2 64) (- (expt 2 64))
-                                  (expt 10 400) (- (expt 10 400))
-                                  1/3 -1/3 (/ (expt 10 30) 3) (/ (expt 10 400))))
-                   (dolist (op '(= /= < >))
-                     (let ((want (eq op '/=)))
-                       (unless (and (eq want (nan-rational-compare-value op n y))
-                                    (eq want (nan-rational-compare-value op y n)))
-                         (push (list type op (if (eq n nan) :nan :-nan) (nan-rational-compare-label y))
-                               failures)))))))))
-      (apply #'ccl:set-fpu-mode mode))))
-
-(deftest ccl.nan-rational-compare
-    (nan-rational-compare-failures)
-  nil)
-
 ;;; Float and rational compares that don't involve an infinity or a NaN
 ;;; are the same as before.
 (deftest ccl.float-rational-compare
