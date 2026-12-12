@@ -874,3 +874,62 @@
                              (first-key-p h)))))
           (setf (ccl:weak-gc-method) old-method))))
   ((t nil) (t nil)))
+
+;;; A NaN is unordered with every number, so <, <=, >, >= and = must
+;;; answer false when one argument is a NaN.  Against a rational, the
+;;; generic functions got this wrong: the helpers that compare an
+;;; integer with a float took a NaN for a number on one side, a ratio
+;;; was compared with (RATIONAL nan), and RATIONAL signaled an error
+;;; for a single-float NaN.  1, 2^70 and 1/2 take the fixnum, bignum
+;;; and ratio paths, and each order of the arguments has its own code.
+;;; The single-float NaN covers the single-float helpers and RATIONAL.
+;;; The invalid trap is off so that the test does not depend on whether
+;;; a compare with a NaN traps.
+(defun nan-rational-compare-failures ()
+  (let ((mode (ccl:get-fpu-mode))
+        (failures nil))
+    (unwind-protect
+         (progn
+           (ccl:set-fpu-mode :invalid nil)
+           (dolist (nan (list (ccl::double-float-from-bits #x7ff80000 0)
+                              (ccl::host-single-float-from-unsigned-byte-32
+                               #x7fc00000))
+                        (nreverse failures))
+             (dolist (r (list 1 (expt 2 70) 1/2))
+               (dolist (op '(< <= > >= =))
+                 (dolist (args (list (list nan r) (list r nan)))
+                   (when (handler-case (apply op args)
+                           (error () :error))
+                     (push (cons op args) failures)))))))
+      (apply #'ccl:set-fpu-mode mode))))
+
+(deftest ccl.nan-compare.rational
+    (nan-rational-compare-failures)
+  nil)
+
+;;; IEEE 754 makes <, <=, > and >= with a NaN operand an invalid
+;;; operation, which signals when the invalid trap is enabled (the
+;;; default); = and /= are quiet.  When the other argument is
+;;; rational, the generic functions detect the NaN in software, so
+;;; they have to signal for themselves.  The fixnum case goes through
+;;; the helpers that compare an integer with a float, and the ratio
+;;; case through the ratio clauses.  The = and /= cases check that
+;;; equality stays quiet.
+(defun nan-rational-compare-signals ()
+  (let ((mode (ccl:get-fpu-mode))
+        (nan (ccl::double-float-from-bits #x7ff80000 0)))
+    (unwind-protect
+         (progn
+           (ccl:set-fpu-mode :invalid t)
+           (loop for (op x y) in (list (list '< nan 1)
+                                       (list '>= 1/2 nan)
+                                       (list '= nan 1)
+                                       (list '/= nan 1/2))
+                 collect (handler-case (funcall op x y)
+                           (floating-point-invalid-operation ()
+                             :invalid))))
+      (apply #'ccl:set-fpu-mode mode))))
+
+(deftest ccl.nan-compare.rational.invalid
+    (nan-rational-compare-signals)
+  (:invalid :invalid nil t))
