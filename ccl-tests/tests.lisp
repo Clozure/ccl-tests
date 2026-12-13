@@ -517,3 +517,12 @@
                              (first-key-p h)))))
           (setf (ccl:weak-gc-method) old-method))))
   ((t nil) (t nil)))
+
+;;; EXPORT of NIL exports no symbols.  (Issue #228.)
+(deftest ccl.issue#228
+    (let ((p (make-package (symbol-name (gensym "ISSUE-228")) :use nil)))
+      (unwind-protect
+           (handler-case (export nil p)
+             (error () :error))
+        (delete-package p)))
+  t)
