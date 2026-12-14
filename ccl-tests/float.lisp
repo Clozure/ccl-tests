@@ -647,3 +647,37 @@
           (minusp -1d0) (minusp -0d0) (minusp 1d0) (minusp -1f-30) (minusp -0f0)
           (plusp 1d0) (plusp -0d0))
   t t t nil nil t nil nil t nil t nil)
+
+;;; EXPT of a float to a negative integer returned the reciprocal of the
+;;; positive power, which overflows when the result is a subnormal, so
+;;; these signaled FLOATING-POINT-OVERFLOW (Clozure/ccl#546).
+(deftest ccl.issue#546
+    (values (expt 2d0 -1024)            ; the reported case
+            (expt 2d0 -1074)            ; least positive double-float
+            (expt 2d0 -1075)            ; rounds to zero
+            (expt 2f0 -149)             ; least positive single-float
+            (expt 2f0 -150))
+  5.562684646268003d-309 4.9406564584124654d-324 0d0 1.4012985f-45 0f0)
+
+;;; The fix converts the exponent to a float, after clamping one too big
+;;; to convert.  A base of 1 or -1 still gives 1 or -1, and a zero result
+;;; still gets its sign from the parity of the exponent.
+(deftest ccl.issue#546.huge-exponent
+    (values (expt 1d0 (- (expt 10 400)))
+            (expt -1d0 (- 1 (expt 10 400)))
+            (expt -1f0 (- 1 (expt 10 400)))
+            (expt -2d0 (- -1 (expt 2 64)))
+            (expt -2f0 (- -1 (expt 2 70))))
+  1d0 -1d0 -1f0 -0d0 -0f0)
+
+;;; Results that did not overflow are the same as before: (expt x -1) is
+;;; still (/ x), a result too big for the format still overflows, and an
+;;; exact complex base is still raised exactly.
+(deftest ccl.issue#546.unchanged
+    (values (eql (expt 1.8964981665016996d0 -1) (/ 1.8964981665016996d0))
+            (handler-case (expt 0.5d0 -1024)
+              (floating-point-overflow () :overflow))
+            (handler-case (expt 0.5f0 -128)
+              (floating-point-overflow () :overflow))
+            (expt #c(0 1) (- -1 (expt 2 64))))
+  t :overflow :overflow #c(0 -1))
