@@ -681,3 +681,24 @@
               (floating-point-overflow () :overflow))
             (expt #c(0 1) (- -1 (expt 2 64))))
   t :overflow :overflow #c(0 -1))
+
+;;; The same for a complex float base: b^-e overflowed, so these signaled
+;;; FLOATING-POINT-OVERFLOW, or gave NaNs on arm64.  The signs of the zero
+;;; parts are not specified, so compare with =.
+(deftest ccl.issue#546.complex
+    (values (= (expt #c(85.4 12.6) -178) 0)          ; the reported case
+            (= (expt #c(85.4d0 12.6d0) -178) 0)
+            (= (expt #c(2d0 0d0) -1074) least-positive-double-float)
+            (= (expt #c(0d0 2d0) -1074)               ; i^-1074 is -1
+               (- least-positive-double-float))
+            (= (expt #c(2f0 0f0) -149) least-positive-single-float))
+  t t t t t)
+
+;;; Complex results that did not overflow are the same as before.
+(deftest ccl.issue#546.complex-unchanged
+    (values (eql (expt #c(3d0 4d0) -1) (/ #c(3d0 4d0)))
+            (eql (expt #c(1.5d0 -0.25d0) -7)
+                 (/ 1 (expt #c(1.5d0 -0.25d0) 7)))
+            (eql (expt #c(0.5f0 0.5f0) -200)
+                 (/ 1 (expt #c(0.5f0 0.5f0) 200))))
+  t t t)
