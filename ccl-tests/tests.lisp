@@ -604,3 +604,45 @@
       (values (documentation name 'setf)
               (eval `(let ((x (list 1))) (setf (,name x) 2) x))))
   "Doc." (2))
+
+;;; A foreign thread that enters lisp through a callback has no process
+;;; until %foreign-thread-initialize has made one, and it can wait on a
+;;; lock, or spin on one, before then.  (Issue #769.)
+(deftest ccl.no-process.with-process-whostate
+    (let ((ccl:*current-process* nil))
+      (ccl::with-process-whostate ("Test") :done))
+  :done)
+
+(deftest ccl.no-process.process-allow-schedule
+    (let ((ccl:*current-process* nil))
+      (ccl:process-allow-schedule)
+      :done)
+  :done)
+
+;;; At EOF, a break loop in a thread with no process called
+;;; exit-interactive-process on nil, and that error started another break
+;;; loop that did the same.  This stream gives one EOF, then a form that
+;;; leaves the loop.
+(defclass no-process-eof-stream (ccl:fundamental-character-input-stream)
+  ((eofs :initform 1 :accessor no-process-eofs)
+   (source :initform (make-string-input-stream "(throw :no-process-eof :left) ")
+           :reader no-process-source)))
+
+(defmethod ccl:stream-read-char ((s no-process-eof-stream))
+  (if (plusp (no-process-eofs s))
+    (progn (decf (no-process-eofs s)) :eof)
+    (read-char (no-process-source s) nil :eof)))
+
+(defmethod ccl:stream-unread-char ((s no-process-eof-stream) c)
+  (unread-char c (no-process-source s)))
+
+(defmethod ccl:stream-listen ((s no-process-eof-stream))
+  (listen (no-process-source s)))
+
+(deftest ccl.no-process.break-loop-eof
+    (catch :no-process-eof
+      (let ((ccl:*current-process* nil))
+        (ccl::read-loop :input-stream (make-instance 'no-process-eof-stream)
+                        :output-stream (make-broadcast-stream)
+                        :break-level 1)))
+  :left)
