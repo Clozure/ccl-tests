@@ -125,9 +125,10 @@ for t in "$HERE"/threads/*.lisp; do
   name="$(basename "$t" .lisp)"
   want="$(expected_state "$t")"
   printf '  %-30s ' "$name"
-  timeout "$TIMEOUT_SECS" "$CCL" --no-init --batch -l "$t" </dev/null >"$HERE/.$name.out" 2>&1
+  # A stopped lisp can ignore SIGTERM, so -k sends SIGKILL 10 s later.
+  timeout -k 10 "$TIMEOUT_SECS" "$CCL" --no-init --batch -l "$t" </dev/null >"$HERE/.$name.out" 2>&1
   trc=$?
-  # 0 = ran clean.  124 = external timeout, i.e. it wedged.  Anything else is
+  # 0 = ran clean.  124 or 137 = external timeout, i.e. it wedged.  Anything else is
   # the test's own non-zero verdict: a reproducer exits 42 when it observes
   # the defect.
   #
