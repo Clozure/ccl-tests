@@ -69,6 +69,19 @@
             collect x)
   nil)
 
+;;; For a real X with -1 <= x < 1, (acosh x) is i times (acos x).  It
+;;; was computed by multiplying a complex ACOS result with a +0.0
+;;; imaginary part by i, so its real part was -0.0, even for a rational
+;;; argument.  One double, one single and two rational arguments.
+(deftest ccl.acosh-real-in-domain-of-acos
+    (loop for x in '(0.5d0 -0.5f0 0 -1)
+          for r = (acosh x)
+          for a = (acos x)
+          unless (and (eql (realpart r) (float 0 a))
+                      (eql (imagpart r) a))
+            collect (list x r))
+  nil)
+
 ;;; SCALE-FLOAT of a denormal by a positive scale returned garbage (0.0,
 ;;; an infinity, or a wrong number) when the scale was too big for the
 ;;; scale factor to be a float, and by a very negative scale too; it lost
