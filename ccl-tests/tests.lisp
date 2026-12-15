@@ -526,3 +526,37 @@
              (error () :error))
         (delete-package p)))
   t)
+
+;;; The EQUALP hash of a string used at most its first 11 characters,
+;;; so strings that differed only after that all collided.  (Issue #772.)
+(deftest ccl.issue#772
+    (let ((hashes (loop for i below 100
+                        collect (ccl::%%equalphash
+                                 (format nil "ABCDEFGHIJKLMNOPQRSTUVWXYZ~D" i)))))
+      (< 90 (length (remove-duplicates hashes))))
+  t)
+
+;;; Strings and vectors of characters that are EQUALP still hash the same.
+(deftest ccl.issue#772.equalp-keys
+    (let* ((s "abcdefghijklmnopqrstuvwxyz0123")
+           (n (length s))
+           (fill (make-array (+ n 5) :element-type 'character
+                                     :initial-element #\!
+                                     :fill-pointer n))
+           (big (concatenate 'string "xyz" (string-upcase s) "xyz"))
+           (keys (list (string-upcase s)
+                       (coerce s 'base-string)
+                       (coerce s 'simple-vector)
+                       (make-array n :element-type 'character
+                                     :displaced-to big
+                                     :displaced-index-offset 3)
+                       (replace fill s)
+                       (make-array n :initial-contents s :adjustable t)))
+           (h (make-hash-table :test 'equalp)))
+      (setf (gethash s h) :found)
+      (loop for k in keys
+            unless (and (equalp k s)
+                        (eql (ccl::%%equalphash k) (ccl::%%equalphash s))
+                        (eq (gethash k h) :found))
+              collect k))
+  nil)
