@@ -518,6 +518,43 @@
           (setf (ccl:weak-gc-method) old-method))))
   ((t nil) (t nil)))
 
+;;; The same check when the table is reachable only through a list too
+;;; deep for the recursive marker, so that the GC's pointer-reversal path
+;;; marks it.  That path had its own copy of the off-by-one in #768.
+(defvar *weak-key-deep-chain* nil)
+
+(deftest ccl.weak-key-hash-table.first-key-collected-deep
+    (flet ((table ()
+             (let ((c *weak-key-deep-chain*))
+               (loop while (consp (car c)) do (setq c (car c)))
+               (car c)))
+           (first-key-p (h)
+             (consp (ccl::uvref (ccl::nhash.vector h) 14))))
+      (let ((old-method (ccl:weak-gc-method)))
+        (unwind-protect
+             (loop for method in '(:traditional :non-circular)
+                   collect
+                   (progn
+                     (setq *weak-key-deep-chain*
+                           (let ((c (list (make-hash-table :test 'eq :weak :key
+                                                           :lock-free t))))
+                             (dotimes (i 100000 c) (setq c (list c)))))
+                     (setf (ccl:weak-gc-method) method)
+                     (list (ccl:join-process
+                            (ccl:process-run-function
+                             "fill weak-key table"
+                             (lambda ()
+                               (let ((h (table)))
+                                 (loop repeat 10000
+                                       do (setf (gethash (list nil) h) t)
+                                       thereis (first-key-p h))))))
+                           (progn
+                             (ccl:gc)
+                             (first-key-p (table))))))
+          (setq *weak-key-deep-chain* nil)
+          (setf (ccl:weak-gc-method) old-method))))
+  ((t nil) (t nil)))
+
 ;;; EXPORT of NIL exports no symbols.  (Issue #228.)
 (deftest ccl.issue#228
     (let ((p (make-package (symbol-name (gensym "ISSUE-228")) :use nil)))
