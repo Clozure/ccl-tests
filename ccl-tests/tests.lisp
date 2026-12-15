@@ -527,31 +527,33 @@
         (delete-package p)))
   t)
 
-;;; The EQUALP hash of a string used at most its first 11 characters,
-;;; so strings that differed only after that all collided.  (Issue #772.)
+;;; The EQUALP hash of a string used only its first 11 characters and
+;;; its length, so these two collided.  (Issue #772.)
 (deftest ccl.issue#772
-    (let ((hashes (loop for i below 100
-                        collect (ccl::%%equalphash
-                                 (format nil "ABCDEFGHIJKLMNOPQRSTUVWXYZ~D" i)))))
-      (< 90 (length (remove-duplicates hashes))))
-  t)
+    (= (ccl::%%equalphash "ABCDEFGHIJKLMNOPQRSTUVWXYZ0")
+       (ccl::%%equalphash "ABCDEFGHIJKLMNOPQRSTUVWXYZ1"))
+  nil)
 
-;;; Strings and vectors of characters that are EQUALP still hash the same.
+;;; A string and a general vector holding the same characters are
+;;; EQUALP, so they must hash alike.  Strings and general vectors of
+;;; characters are hashed by separate code, and each key below takes
+;;; one path through it.
 (deftest ccl.issue#772.equalp-keys
     (let* ((s "abcdefghijklmnopqrstuvwxyz0123")
            (n (length s))
-           (fill (make-array (+ n 5) :element-type 'character
-                                     :initial-element #\!
-                                     :fill-pointer n))
-           (big (concatenate 'string "xyz" (string-upcase s) "xyz"))
-           (keys (list (string-upcase s)
-                       (coerce s 'base-string)
-                       (coerce s 'simple-vector)
-                       (make-array n :element-type 'character
-                                     :displaced-to big
-                                     :displaced-index-offset 3)
-                       (replace fill s)
-                       (make-array n :initial-contents s :adjustable t)))
+           (padded (concatenate 'string "xyz" (string-upcase s) "xyz"))
+           (keys (list
+                  ;; case is ignored
+                  (string-upcase s)
+                  ;; a string whose data starts at an offset
+                  (make-array n :element-type 'character
+                                :displaced-to padded
+                                :displaced-index-offset 3)
+                  ;; a general vector of characters
+                  (coerce s 'simple-vector)
+                  ;; one whose data starts at an offset
+                  (make-array n :displaced-to (coerce padded 'simple-vector)
+                                :displaced-index-offset 3)))
            (h (make-hash-table :test 'equalp)))
       (setf (gethash s h) :found)
       (loop for k in keys
@@ -560,3 +562,19 @@
                         (eq (gethash k h) :found))
               collect k))
   nil)
+
+;;; An empty vector of any element type is EQUALP to "".
+(deftest ccl.issue#772.empty
+    (let ((h (make-hash-table :test 'equalp)))
+      (setf (gethash "" h) :found)
+      (gethash #* h))
+  :found t)
+
+;;; A string inside a key is hashed by way of %%equalphash-aux, not
+;;; %%equalphash, and must still hash like a vector of its characters.
+(deftest ccl.issue#772.nested
+    (let ((h (make-hash-table :test 'equalp)))
+      (setf (gethash (list 1 "abcdefghijklmnopqrstuvwxyz") h) :found)
+      (gethash (list 1 (coerce "ABCDEFGHIJKLMNOPQRSTUVWXYZ" 'simple-vector))
+               h))
+  :found t)
