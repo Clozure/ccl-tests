@@ -578,3 +578,29 @@
       (gethash (list 1 (coerce "ABCDEFGHIJKLMNOPQRSTUVWXYZ" 'simple-vector))
                h))
   :found t)
+
+;;; ARGLIST kept the arglist DEFMACRO recorded for a name after the name
+;;; stopped being that macro, and preferred it to the other sources.
+(deftest ccl.arglist.macro-then-function
+    (let ((name (make-symbol "M")))
+      (eval `(defmacro ,name (x y) (list 'list x y)))
+      (handler-bind ((warning #'muffle-warning))
+        (eval `(defun ,name (p q r) (list p q r))))
+      (multiple-value-list (ccl:arglist name)))
+  ((p q r) :analysis))
+
+;;; DEFINE-COMPILER-MACRO dropped its docstring.
+(deftest ccl.define-compiler-macro.docstring
+    (let ((name (make-symbol "CM")))
+      (eval `(define-compiler-macro ,name (a) "Doc." a))
+      (documentation name 'compiler-macro))
+  "Doc.")
+
+;;; The long form of DEFSETF left its docstring in the expansion as a
+;;; form that nothing used.
+(deftest ccl.defsetf.long-form-docstring
+    (let ((name (make-symbol "ACC")))
+      (eval `(defsetf ,name (x) (v) "Doc." (list 'setf (list 'car x) v)))
+      (values (documentation name 'setf)
+              (eval `(let ((x (list 1))) (setf (,name x) 2) x))))
+  "Doc." (2))
