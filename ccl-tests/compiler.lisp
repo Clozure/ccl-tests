@@ -294,3 +294,46 @@
                             (- a (- b c))))
              #c(1.0 2.0) #c(10.0 20.0) #c(300.0 500.0))
   #c(291.0 482.0))
+
+;;; At SAFETY 3 a typed form checks its value.  A value that fails the
+;;; check signals a TYPE-ERROR that names it.  On x86 and arm64 a
+;;; constant of the type gets no check, and a type that has a
+;;; one-argument predicate is checked by a call to it, so neither kind
+;;; of form refers to TYPEP.  arm64 called TYPEP for both.
+(defun typed-form-check-failures ()
+  (let* ((failures nil))
+    (flet ((compiled (body)
+             (compile nil `(lambda (x)
+                             (declare (optimize (safety 3)) (ignorable x))
+                             ,body)))
+           (refers-to-typep (fn)
+             #+(or x86-target arm64-target)
+             (ccl::lfunloop for imm in fn thereis (eq imm 'typep))
+             #-(or x86-target arm64-target)
+             (progn fn nil)))
+      (dolist (entry '(((the simple-string "abc") nil "abc")
+                       ((the keyword :a) nil :a)
+                       ((find x "-01") #\0 #\0)))
+        (destructuring-bind (body arg value) entry
+          (let* ((fn (compiled body)))
+            (when (refers-to-typep fn)
+              (push (list :typep body) failures))
+            (unless (equal (funcall fn arg) value)
+              (push (list :value body) failures)))))
+      (dolist (entry '((keyword :a foo) (bit 1 2) (sequence (1) 7)))
+        (destructuring-bind (type good bad) entry
+          (let* ((fn (compiled `(the ,type x))))
+            (when (refers-to-typep fn)
+              (push (list :typep type) failures))
+            (unless (eql (funcall fn good) good)
+              (push (list :value type) failures))
+            (unless (handler-case (progn (funcall fn bad) nil)
+                      (type-error (c)
+                        (and (eql (type-error-datum c) bad)
+                             (eq (type-error-expected-type c) type))))
+              (push (list :error type) failures))))))
+    failures))
+
+(deftest ccl.typed-form-check
+    (typed-form-check-failures)
+  nil)
