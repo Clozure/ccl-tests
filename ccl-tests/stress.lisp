@@ -408,3 +408,51 @@
     :notes :rosetta-loses-signals
     (lock-free-shrink-probe-keys)
   nil)
+
+;;; MAPHASH on a weak-on-value table that is not lock-free.  When the GC
+;;; deletes a pair from such a table, it stores NIL as the value.  MAPHASH
+;;; used to load a pair's key and then its value, so a GC between the two
+;;; loads made it report a live key with a value of NIL.  (GitHub issue
+;;; #778; the test for GETHASH is ccl.weak-value-reaped-during-gethash.)
+;;;
+;;; No value stored here is NIL, and every value is garbage at once.  One
+;;; thread does nothing but GC and sleep.  The other fills the table and
+;;; maps over it until a GC has emptied it, so that most GCs happen during
+;;; a MAPHASH.
+;;;
+;;; Returns NIL, or a list that says what went wrong.
+(defun weak-value-reaped-during-maphash (&key (seconds 0.5) (nkeys 200)
+                                              (timeout 60))
+  (let* ((h (make-hash-table :test 'eql :weak :value :lock-free nil))
+         (stop nil)
+         (bad ())
+         (done (ccl:make-semaphore))
+         (end (+ (get-internal-real-time)
+                 (* seconds internal-time-units-per-second)))
+         (gc-thread (ccl:process-run-function
+                     "gc"
+                     (lambda ()
+                       (unwind-protect
+                            (loop until stop do (ccl:gc) (sleep 0.002))
+                         (ccl:signal-semaphore done))))))
+    (unwind-protect
+         (loop until (or bad (> (get-internal-real-time) end))
+               do (dotimes (i nkeys)
+                    (setf (gethash i h) (list i)))
+                  (loop for n = 0
+                        do (maphash (lambda (key value)
+                                      (incf n)
+                                      (when (null value)
+                                        (setq bad (list :nil-value key))))
+                                    h)
+                        until (or bad (< n nkeys))))
+      (setq stop t))
+    (unless (ccl:timed-wait-on-semaphore done timeout)
+      (ccl:process-kill gc-thread)
+      (setq bad (list :timeout)))
+    bad))
+
+(deftest ccl.weak-value-reaped-during-maphash
+    :notes :rosetta-loses-signals
+    (weak-value-reaped-during-maphash)
+  nil)

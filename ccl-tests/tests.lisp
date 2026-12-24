@@ -604,3 +604,29 @@
       (values (documentation name 'setf)
               (eval `(let ((x (list 1))) (setf (,name x) 2) x))))
   "Doc." (2))
+
+;;; When the GC deletes a pair from a weak-on-value table that is not
+;;; lock-free, it stores NIL as the value.  If that happened after GETHASH
+;;; had found the key but before it loaded the value, GETHASH returned NIL
+;;; and T.  (GitHub issue #778)
+;;;
+;;; The table's test function runs between those two steps, so it can do a
+;;; GC at just the right time.  The value of key 1 is garbage by then.
+;;; Adding key 2 is necessary because the table holds on to the value that
+;;; was added last.  The test is a named function because MAKE-HASH-TABLE
+;;; wants a name.
+(defvar *gc-in-hash-table-test* nil)
+
+(defun eql-then-gc (a b)
+  (when (eql a b)
+    (when *gc-in-hash-table-test* (ccl:gc))
+    t))
+
+(deftest ccl.weak-value-reaped-during-gethash
+    (let ((h (make-hash-table :test 'eql-then-gc :hash-function 'sxhash
+                              :weak :value :lock-free nil)))
+      (setf (gethash 1 h) (list 1)
+            (gethash 2 h) 2)
+      (let ((*gc-in-hash-table-test* t))
+        (gethash 1 h :default)))
+  :default nil)
