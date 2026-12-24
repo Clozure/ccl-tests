@@ -269,3 +269,28 @@
                                 collect (list kind k safety val)
                               do (replace v expected))))))
   nil)
+
+;;; Float arithmetic whose value is not used must compile; the backends used to
+;;; fail with "bad regspec: NIL".  (GitHub issue #777)
+(deftest ccl.issue#777
+    (loop for (type . forms) in '(((complex single-float) (+ x y) (- x y) (* x y))
+                                  ((complex double-float) (+ x y) (- x y) (* x y))
+                                  (single-float (- x))
+                                  (double-float (- x)))
+          append (loop for form in forms
+                       collect (funcall (compile nil `(lambda (x y)
+                                                        (declare (type ,type x y)
+                                                                 (ignorable y))
+                                                        ,form
+                                                        1))
+                                        (coerce 1 type) (coerce 2 type))))
+  (1 1 1 1 1 1 1 1))
+
+;;; On x86, the inner subtraction could be given the same register for its
+;;; result and its second operand, and so return zero.
+(deftest ccl.complex-single-float-subtract-nested
+    (funcall (compile nil '(lambda (a b c)
+                            (declare (type (complex single-float) a b c))
+                            (- a (- b c))))
+             #c(1.0 2.0) #c(10.0 20.0) #c(300.0 500.0))
+  #c(291.0 482.0))
