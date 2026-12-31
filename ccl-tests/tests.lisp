@@ -616,6 +616,32 @@
                h))
   :found t)
 
+;;; SET-FPU-MODE on x86 used the PowerPC encoding of the rounding modes,
+;;; so :ZERO rounded toward negative infinity and :NEGATIVE toward zero.
+(deftest ccl.issue#781
+    (let ((old (ccl:get-fpu-mode :rounding-mode))
+          (one (eval 1d0))
+          (three (eval 3d0))
+          (results nil))
+      (unwind-protect
+           (dolist (mode '(:negative :positive :zero))
+             (ccl:set-fpu-mode :rounding-mode mode)
+             (push (list mode
+                         (ccl:get-fpu-mode :rounding-mode)
+                         (/ (- one) three))
+                   results))
+        (ccl:set-fpu-mode :rounding-mode old))
+      (destructuring-bind ((zero zero-mode zero-q)
+                           (positive positive-mode positive-q)
+                           (negative negative-mode negative-q))
+          results
+        (list (eq zero zero-mode)
+              (eq positive positive-mode)
+              (eq negative negative-mode)
+              (< negative-q positive-q)
+              (= zero-q positive-q))))
+  (t t t t t))
+
 ;;; ARGLIST kept the arglist DEFMACRO recorded for a name after the name
 ;;; stopped being that macro, and preferred it to the other sources.
 (deftest ccl.arglist.macro-then-function
